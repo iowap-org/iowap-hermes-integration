@@ -17,6 +17,35 @@ Dates in Europe/Berlin. Behavior changes bump minor, fixes bump patch.
   (`test_node_cli_pin.py`: candidates are iowap-cli-only, first-candidate
   directory wins).
 
+### Fixed (post-release 2026-12-12, T-269 review fixes)
+
+- **Session bridge answers errors with the CLI envelope (P1)**: a failing
+  iowap-cli call in `cmd_submit` (relay timeout, EACCES/ENOENT on the
+  binary, nonzero exit, unparseable output) used to crash the bridge with a
+  Python traceback; it now prints the clean `{"ok": false, "error": …}`
+  envelope and exits 1 — and the crashed submit is not merged into the
+  track store (invisible to the plugin, same store contract).
+  `cmd_track`'s existing guard is unchanged and now carries the richer rc
+  detail.
+- **`node_cli_json` honors the exit code (P2-03)**: mirrors the backend
+  `_run_node_cli` protocol — a nonzero exit outside `ok` raises BEFORE
+  parsing (iowap-cli answers `--json` failures with an error JSON body on
+  stdout, so the exit code alone is the failure signal); the body is passed
+  through in the raised message and callers may widen `ok` like the
+  backend. Tests: `test_track_store.py` (crash envelope + rc envelope).
+- **Known-location candidates gate on isfile + X_OK (P2-02)**:
+  `find_node_cli` mirrors the backend's `_find_node_cli` probe
+  (`os.path.isfile` + `os.access(X_OK)`) instead of `exists()` —
+  directories and non-executable files in a candidate slot fall through
+  instead of reaching subprocess. Tests: `test_node_cli_pin.py`.
+- **manifest.json version synced + deploy gate (P2-01)**:
+  `dashboard/manifest.json` rides plugin.yaml `0.6.3` again (was `0.3.0`,
+  33 releases behind — the gateway's source-install update check reads the
+  manifest); `tools/deploy.sh` now parses both versions and fails loud
+  BEFORE installing on drift or unparseable versions. Tests:
+  `tests/test_deploy_version_sync.py` (deploy.sh runs against an isolated
+  HOME; the live plugin dirs are untouched).
+
 ## 0.6.2 — 2026-11-18
 
 ### Fixed

@@ -94,16 +94,27 @@ def find_node_cli() -> str:
     if found:
         return found
     for cand in _NODE_CLI_CANDIDATES:
-        if cand.exists():
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return str(cand)
     sys.exit("iowap-cli not found in PATH or known install locations")
 
 
-def node_cli_json(args: list[str], timeout: float = 30.0) -> dict:
+def node_cli_json(args: list[str], timeout: float = 30.0, ok: tuple[int, ...] = (0,)) -> dict:
+    """Run `iowap-cli --json <args>` and return the parsed stdout JSON.
+
+    Mirrors the backend's _run_node_cli protocol: a nonzero exit outside
+    `ok` raises BEFORE parsing — with --json, iowap-cli also answers
+    failures with an error JSON body on stdout, so the exit code is the
+    only reliable failure signal; the body is passed through in the
+    raised error.
+    """
     out = subprocess.run(
         [find_node_cli(), "--json", *args],
         capture_output=True, text=True, timeout=timeout,
     )
+    if out.returncode not in ok:
+        detail = (out.stderr or out.stdout).strip()
+        raise RuntimeError(f"iowap-cli exit {out.returncode}: {detail[:300]}")
     try:
         return json.loads(out.stdout)
     except json.JSONDecodeError:
@@ -173,7 +184,18 @@ def cmd_submit(a: argparse.Namespace) -> None:
         args += ["--priority", str(a.priority)]
     if a.owner:
         args += ["--owner", a.owner[:32]]
-    data = node_cli_json(args)
+    try:
+        data = node_cli_json(args)
+    except Exception as exc:
+        # A failed iowap-cli call (relay timeout, EACCES/ENOENT on the
+        # binary, nonzero exit, unparseable output) must answer the agent
+        # with the same clean envelope the CLI itself produces — never a
+        # Python traceback. The task is NOT merged into the track store:
+        # it stays invisible to the plugin, exactly the store contract.
+        print(json.dumps(
+            {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:200]}"},
+            ensure_ascii=False))
+        sys.exit(1)
     tid = data.get("task_id")
     if isinstance(tid, str) and tid:
         store_merge(tid, {

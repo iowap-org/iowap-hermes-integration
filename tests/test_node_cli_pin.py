@@ -295,3 +295,49 @@ def test_bridge_candidate_reached_with_dead_pin_and_path(
     monkeypatch.setattr(bridge, "_NODE_CLI_CANDIDATES", (rebrand,))
 
     assert bridge.find_node_cli() == str(rebrand)
+
+
+def test_bridge_candidate_gate_isfile_and_executable(
+    fake_home, tmp_path, monkeypatch
+):
+    """P2-02: known-location candidates pass the same gate as the backend
+    (_find_node_cli: isfile + os.access X_OK) — a readable non-executable
+    file or a directory in a candidate slot is skipped instead of reaching
+    subprocess.run and poisoning it with PermissionError; the first
+    executable candidate keeps winning."""
+    (fake_home / ".relay" / "node.yaml").write_text(
+        'node_cli_path: "/gone/away/node-cli"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(plugin_api.shutil, "which", lambda _p: None)
+    bridge = _load_bridge(tmp_path, monkeypatch)
+    not_exec = fake_home / ".hermes" / "hermes-agent" / "venv" / "bin" / "iowap-cli"
+    not_exec.parent.mkdir(parents=True)
+    not_exec.write_text("i am not executable", encoding="utf-8")  # exists(), no +x
+    dir_cand = fake_home / ".local" / "bin" / "iowap-cli"
+    dir_cand.parent.mkdir(parents=True)
+    dir_cand.mkdir()  # exists(), but a directory
+    good = fake_home / "iowap" / "bin" / "iowap-cli"
+    _fake_exe(good)
+    monkeypatch.setattr(
+        bridge, "_NODE_CLI_CANDIDATES", (not_exec, dir_cand, good)
+    )
+
+    assert bridge.find_node_cli() == str(good)
+
+
+def test_bridge_all_candidates_unusable_exits_cleanly(
+    fake_home, tmp_path, monkeypatch
+):
+    """P2-02, chain end: dead pin, dead PATH and only non-executable or
+    directory candidates → the resolution fails with the clean
+    "iowap-cli not found" exit instead of a PermissionError traceback from
+    spawning an unusable candidate."""
+    monkeypatch.setattr(plugin_api.shutil, "which", lambda _p: None)
+    bridge = _load_bridge(tmp_path, monkeypatch)
+    not_exec = fake_home / ".hermes" / "hermes-agent" / "venv" / "bin" / "iowap-cli"
+    not_exec.parent.mkdir(parents=True)
+    not_exec.write_text("i am not executable", encoding="utf-8")
+    monkeypatch.setattr(bridge, "_NODE_CLI_CANDIDATES", (not_exec,))
+
+    with pytest.raises(SystemExit, match="iowap-cli not found"):
+        bridge.find_node_cli()

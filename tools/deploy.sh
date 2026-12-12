@@ -6,6 +6,25 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# T-269 version sync: the catalog installs from plugin.yaml, the Hermes
+# gateway's source-install update check reads dashboard/manifest.json.
+# Version drift between the two (manifest.json was 33 releases behind)
+# reports the wrong version in every update check — gate BEFORE any
+# install and fail loud instead of deploying stale metadata.
+cli_version=$(sed -n 's/^version:[[:space:]]*//p' "$repo/plugin.yaml" | head -1 | tr -d "\"' \r" || true)
+manifest_version=$(grep -m1 '"version"' "$repo/dashboard/manifest.json" || true)
+manifest_version="${manifest_version#*:}"
+manifest_version=$(printf '%s' "$manifest_version" | tr -d "\"' \r")
+if [ -z "$cli_version" ] || [ -z "$manifest_version" ]; then
+  echo "version sync check: could not parse version (plugin.yaml='$cli_version' dashboard/manifest.json='$manifest_version')" >&2
+  exit 1
+fi
+if [ "$cli_version" != "$manifest_version" ]; then
+  echo "VERSION DRIFT: plugin.yaml v$cli_version != dashboard/manifest.json v$manifest_version — sync both before deploying" >&2
+  exit 1
+fi
+echo "version sync ok: v$cli_version"
+
 # Parent dirs first — on a fresh host (or after a manual cleanup) neither the
 # desktop plugin dir nor the backend dashboard dir exists yet; `install -m`
 # does not create them (live finding 2026-10-25: backend half wiped by a half

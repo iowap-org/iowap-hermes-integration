@@ -12,6 +12,7 @@ import importlib.machinery
 import importlib.util
 import json
 import pathlib
+import subprocess
 import sys
 import time
 
@@ -274,3 +275,75 @@ def test_submit_session_none_without_env(track_file, monkeypatch):
 
     store = bridge.store_read()
     assert store["meta"]["envS3"]["session_id"] is None
+
+
+def test_submit_cli_crash_envelope_not_traceback(track_file, monkeypatch, capsys):
+    """P1: any exception out of the iowap-cli call (relay timeout, EACCES on
+    a stale binary, nonzero rc, unparseable output …) must surface as the
+    clean {"ok": false, "error": …} envelope with exit 1 — never a Python
+    traceback — and the crashed submit must NOT merge into the track store
+    (the task stays invisible to the plugin)."""
+    bridge = _load_bridge(track_file, monkeypatch)
+
+    def boom(args):
+        raise RuntimeError('iowap-cli exit 1: {"error": "unknown capability x.ai"}')
+
+    monkeypatch.setattr(bridge, "node_cli_json", boom)
+    ns = type("NS", (), {})()
+    ns.stage = "agent.ai:{}"
+    ns.name = None
+    ns.priority = None
+    ns.owner = None
+    ns.session = None
+
+    with pytest.raises(SystemExit) as ei:
+        bridge.cmd_submit(ns)
+
+    assert ei.value.code == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["ok"] is False
+    assert data["error"].startswith("RuntimeError:")
+    assert "unknown capability x.ai" in data["error"]
+    # no store write happened — the crashed submit is plugin-invisible
+    assert bridge.store_read() == {"ids": [], "meta": {}}
+
+
+def test_node_cli_json_rc_fail_envelope(track_file, monkeypatch):
+    """P2-03: iowap-cli answers --json failures with an error JSON body on
+    stdout, so the exit code is the failure signal. The bridge must raise
+    BEFORE parsing (same protocol as the backend's _run_node_cli) — a
+    failed `task submit` must never parse as success — and the CLI's error
+    body travels through in the raised message."""
+    bridge = _load_bridge(track_file, monkeypatch)
+    monkeypatch.setattr(bridge, "find_node_cli", lambda: "/fake/iowap-cli")
+
+    def fake_run(cmd, **_kw):
+        return subprocess.CompletedProcess(
+            cmd, returncode=1,
+            stdout='{"ok": false, "error": "capability x.ai not found"}',
+            stderr="")
+
+    monkeypatch.setattr(bridge.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError) as ei:
+        bridge.node_cli_json(["task", "submit", "--stage", "x.ai:{}"])
+
+    msg = str(ei.value)
+    assert "iowap-cli exit 1" in msg
+    assert "capability x.ai not found" in msg  # error body passed through
+
+
+def test_node_cli_json_rc0_parses_and_ok_accepts_nonzero(track_file, monkeypatch):
+    """The `ok` tuple mirrors the backend _run_node_cli contract: rc=0
+    parses normally; a caller may widen `ok` so an accepted nonzero rc
+    still parses its JSON body (and stays an error under the default)."""
+    bridge = _load_bridge(track_file, monkeypatch)
+    monkeypatch.setattr(bridge, "find_node_cli", lambda: "/fake/iowap-cli")
+
+    def fake_run(cmd, **_kw):
+        return subprocess.CompletedProcess(
+            cmd, returncode=8, stdout='{"status": "synced"}', stderr="")
+
+    monkeypatch.setattr(bridge.subprocess, "run", fake_run)
+    assert bridge.node_cli_json(["task", "list"], ok=(8,)) == {"status": "synced"}
+    with pytest.raises(RuntimeError):  # default ok=(0,) keeps rc=8 an error
+        bridge.node_cli_json(["task", "list"])
