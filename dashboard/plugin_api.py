@@ -230,8 +230,35 @@ async def _run_node_cli(args: list[str], timeout: float = 20.0, ok: tuple[int, .
     return body.decode("utf-8", "replace")
 
 
+def _unwrap_cli_envelope(payload: Any) -> Any:
+    """Unwrap the iowap-cli v1 JSON envelope; pass legacy payloads through.
+
+    The CLI answers ``--json`` with ``{"v": 1, "ok": true, "data": ...}`` or
+    ``{"v": 1, "ok": false, "error": {"code", "message"}}``. Older CLI
+    installs (pre-envelope) printed the raw payload — that passes through
+    unchanged. A failure envelope collapses to the legacy-shaped
+    ``{"ok": false, "error": message}`` dict callers already understand.
+    """
+    if (
+        isinstance(payload, dict)
+        and payload.get("v") == 1
+        and "ok" in payload
+        and ("data" in payload or "error" in payload)
+    ):
+        if payload.get("ok") is True:
+            return payload.get("data")
+        error = payload.get("error")
+        if isinstance(error, dict):
+            out: dict[str, Any] = {"ok": False, "error": str(error.get("message") or "")}
+            if error.get("code"):
+                out["error_code"] = error["code"]
+            return out
+        return {"ok": False, "error": str(error)}
+    return payload
+
+
 def _loads_json(raw: str) -> Any:
-    return json.loads(raw) if raw.strip() else None
+    return _unwrap_cli_envelope(json.loads(raw)) if raw.strip() else None
 
 
 # ---------------------------------------------------------------------------
